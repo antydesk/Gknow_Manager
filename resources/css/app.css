@@ -1,0 +1,20 @@
+.media-gallery img {
+    @apply object-cover w-full h-auto;
+}
+
+.media-gallery video {
+    @apply object-cover w-full h-auto;
+}
+
+.media-gallery a:hover {
+    @apply scale-105 transition-transform duration-300 ease-in-out;
+}
+
+.media-gallery img, .media-gallery video {
+    @apply object-cover w-full h-auto;
+}
+
+.media-gallery a:hover, .media-gallery div:hover {
+    @apply scale-105 transition-transform duration-300 ease-in-out;
+}
+

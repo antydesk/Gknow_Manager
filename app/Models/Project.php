@@ -1,0 +1,83 @@
+<?php
+
+namespace App\Models;
+
+use App\Observers\ProjectObserver;
+use Illuminate\Database\Eloquent\Attributes\ObservedBy;
+use Illuminate\Database\Eloquent\Casts\Attribute;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Database\Eloquent\SoftDeletes;
+use Spatie\MediaLibrary\HasMedia;
+use Spatie\MediaLibrary\InteractsWithMedia;
+
+#[ObservedBy(ProjectObserver::class)]
+class Project extends Model implements HasMedia
+{
+    use HasFactory, SoftDeletes, InteractsWithMedia;
+
+    protected $fillable = [
+        'name', 'description', 'status_id', 'owner_id', 'ticket_prefix',
+        'status_type', 'type','user_id'
+    ];
+
+    protected $appends = [
+        'cover'
+    ];
+
+    public function owner(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'owner_id', 'id');
+    }
+
+    public function status(): BelongsTo
+    {
+        return $this->belongsTo(ProjectStatus::class, 'status_id', 'id')->withTrashed();
+    }
+
+    public function users(): BelongsToMany
+    {
+        return $this->belongsToMany(User::class, 'project_users', 'project_id', 'user_id')->withPivot(['role']);
+    }
+
+
+    public function cover(): Attribute
+    {
+        return new Attribute(
+            get: fn() => $this->getMedia('cover')?->first()?->getUrl()
+                ??
+                'https://ui-avatars.com/api/?background=3f84f3&color=ffffff&name=' . urlencode($this->name)
+        );
+    }
+
+    public function tickets(): HasMany
+    {
+        return $this->hasMany(Ticket::class, 'project_id', 'id');
+    }
+
+    public function statuses(): HasMany
+    {
+        return $this->hasMany(TicketStatus::class, 'project_id', 'id');
+    }
+
+    public function contributors(): Attribute
+    {
+        return new Attribute(
+            get: function () {
+                $users = $this->users;
+                $users->push($this->owner);
+                return $users->unique('id');
+            }
+        );
+    }
+
+    public function board(): HasOne
+    {
+        return $this->hasOne(Board::class, 'project_id', 'id');
+    }
+
+}

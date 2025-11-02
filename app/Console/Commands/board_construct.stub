@@ -1,0 +1,604 @@
+<?php
+
+namespace DummyNamespace;
+
+use App\Models\DummyModel;
+use App\Http\Enum\MediaCollectionEnum;
+use App\Filament\Resources\ProjectResource;
+use App\Filament\Filters\BoardFilterAction;
+use App\Models\Board;
+use App\Models\DummyStatusModel;
+use Illuminate\Support\Collection;
+use Mokhosh\FilamentKanban\Pages\KanbanBoard;
+use Filament\Actions\Action;
+use App\Models\TicketPriority;
+use App\Models\Project;
+use App\Models\TicketType;
+use App\Models\User;
+use Filament\Actions\CreateAction;
+use Filament\Forms\Components\Actions as ComponentAction;
+use Filament\Forms\Components\Actions\Action as CustomAction;
+use Filament\Forms\Components\Hidden;
+use Illuminate\Database\Eloquent\Builder;
+use Filament\Forms\Components\FileUpload;
+use Filament\Forms\Components\Select;
+use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\SpatieMediaLibraryFileUpload;
+use Filament\Forms\Components\TextInput;
+use Filament\Forms\Form;
+use Livewire\Component;
+use Illuminate\Support\Facades\Log;
+use Filament\Notifications\Notification;
+use Illuminate\Support\Facades\Redirect;
+use Illuminate\Support\Facades\DB;
+use Symfony\Component\HttpFoundation\Response as ResponseAlias;
+use App\Filament\Resources\TicketResource;
+
+class DummyClass extends KanbanBoard
+{
+    protected static string $model = DummyModel::class;
+
+    protected static bool $shouldRegisterNavigation = false;
+
+    protected static array $baseData = [
+        'project' => DummyProjectId
+    ];
+
+    public array $filters = [];
+
+    protected static string $recordStatusAttribute = 'status_id';
+
+    protected static string $recordTitleAttribute = 'name';
+
+    protected function getEditModalRecordData(string|int $recordId, array $data): array
+    {
+        return $this->getEloquentQuery()->withTrashed()->find($recordId)->toArray();
+    }
+
+    protected function statuses(): Collection
+    {
+
+        // Получаем коллекцию с полями 'id' и 'name', учитывая фильтр для удаленных записей
+        $query = DummyStatusModel::query()->select(['id', 'name'])->orderBy('order');
+
+        // Применяем фильтр для удаленных записей, если он задан
+       if (!empty($this->filters['deleted_at'])) {
+           if ($this->filters['deleted_at'] === 'with_deleted' || $this->filters['deleted_at'] === 'only_deleted') {
+               $query->withTrashed();
+           } else {
+               $query->whereNull('deleted_at');
+           }
+       }
+
+       // Выполняем запрос и изменяем ключ 'name' на 'title'
+       $statuses = $query->get();
+
+       // Изменяем ключ 'name' на 'title'
+       return $statuses->map(function ($item) {
+           return [
+               'id' => $item->id,
+               'title' => $item->name // Переименовываем 'name' в 'title'
+           ];
+       });
+    }
+
+    protected function records(): Collection
+    {
+          $query = Ticket::query();
+
+          $query->where('project_id', self::$baseData['project']);
+
+          // Применение фильтров
+          $this->applyFilters($query);
+
+          return $query->ordered()->get();
+    }
+
+
+    public function onStatusChanged(string|int $recordId, string $status, array $fromOrderedIds, array $toOrderedIds): void
+    {
+        // Фильтрация массива $toOrderedIds
+        $toOrderedIds = array_filter($toOrderedIds, fn($id) => !empty($id));
+
+
+        $checkStatus = Ticket::query()->withTrashed()->find($recordId)->update(['status_id' => (int)$status]);
+
+        Ticket::ignoreTimestampes();
+        Ticket::setNewOrder($toOrderedIds);
+        Ticket::ignoreTimestampes();
+
+           if ($checkStatus == ResponseAlias::HTTP_OK) {
+                    Notification::make()
+                        ->title(__('translate.success_notification'))
+                        ->body(
+                            __('translate.ticket_status_updated_successfully')
+                        )
+                        ->success()
+                        ->send();
+                } elseif ($checkStatus == ResponseAlias::HTTP_NOT_FOUND) {
+                    Notification::make()
+                        ->title(__('translate.error_notification'))
+                        ->body(
+                            __('translate.ticket_status_updated_failed')
+                        )
+                        ->danger()
+                        ->send();
+                }
+    }
+
+    public function onSortChanged(string|int $recordId, string $status, array $orderedIds): void
+    {
+        // Фильтрация массива $toOrderedIds
+        $orderedIds = array_filter($orderedIds, fn($id) => !empty($id));
+        Ticket::ignoreTimestampes();
+        Ticket::setNewOrder($orderedIds);
+        Ticket::ignoreTimestampes();
+    }
+
+     protected function getHeaderActions(): array
+    {
+        $baseData = self::$baseData;
+
+        return [
+            BoardFilterAction::make('filter')->form([
+                ComponentAction::make([
+                    CustomAction::make('resetFilters')
+                        ->label(__('translate.reset'))
+                        ->color('danger')
+                        ->action(function (Component $livewire) {
+                            // Очистка фильтров и сессии
+                            $livewire->filters = [];
+                            session()->forget('filters');
+
+                            Notification::make()
+                                ->title(__('translate.success_notification'))
+                                ->body(__('translate.filters_reset_successfully'))
+                                ->success()
+                                ->send();
+
+                            $this->closeActionModal();
+                            $name = Board::query()->where('project_id', self::$baseData['project'])->value('name');
+                            $this->redirect(lcfirst($name));
+                        }),
+                ]),
+                Select::make('owner_id')
+                    ->label(__('translate.owner'))
+                    ->options(User::all()->pluck('name', 'id')->toArray())
+                    ->searchable(),
+
+                Select::make('responsible_id')
+                    ->label(__('translate.responsible'))
+                    ->options(User::all()->pluck('name', 'id')->toArray())
+                    ->searchable(),
+
+                Select::make('subscribers')
+                    ->label(__('translate.subscribers'))
+                    ->options(User::all()->pluck('name', 'id')->toArray())
+                    ->multiple()
+                    ->searchable(),
+
+                Select::make('status_id')
+                    ->label(__('translate.status'))
+                    ->options(TicketStatus::all()->pluck('name', 'id')->toArray())
+                    ->searchable(),
+
+                Select::make('deleted_at')
+                    ->label(__('translate.deleted'))
+                    ->options([
+                      'without_deleted' => __('translate.without_deleted'),
+                      'with_deleted' => __('translate.with_deleted'),
+                      'only_deleted' => __('translate.only_deleted'),
+                    ])
+                    ->selectablePlaceholder(false),
+
+                TextInput::make('created_at')
+                    ->label(__('translate.created_at'))
+                    ->type('date'),
+
+                TextInput::make('updated_at')
+                    ->label(__('translate.updated_at'))
+                    ->type('date'),
+
+                Select::make('priority_id')
+                    ->label(__('translate.priority'))
+                    ->options(TicketPriority::all()->pluck('name', 'id')->toArray())
+                    ->searchable(),
+
+                Select::make('type_id')
+                    ->label(__('translate.type'))
+                    ->options(TicketType::all()->pluck('name', 'id')->toArray())
+                    ->searchable(),
+
+                TextInput::make('estimation_min')
+                    ->label(__('translate.estimation_min_with_symbol'))
+                    ->type('number')
+                    ->placeholder(__('translate.estimation_min')),
+
+                TextInput::make('estimation_max')
+                    ->label(__('translate.estimation_max_with_symbol'))
+                    ->type('number')
+                    ->placeholder(__('translate.estimation_max')),
+            ]),
+            Action::make('Delete')
+            ->label(__('translate.delete_board'))
+            ->requiresConfirmation()
+            ->modalHeading(__('translate.confirm_board_deletion'))
+            ->modalSubheading(__('translate.action_cannot_be_undone_board'))
+            ->color('danger')
+            ->action(function (){
+                DB::beginTransaction();
+                try {
+                    // Удаление записей, связанных с проектом
+                    $ticketDeleteStatus = Ticket::query()->where('project_id', self::$baseData['project'])->delete();
+                    $board = \App\Models\Board::query()->where('project_id', self::$baseData['project'])->first();
+
+                    if (!$board) {
+                        throw new \Exception(__('translate.board_not_found'));
+                    }
+
+                    // Путь к файлу класса, который нужно удалить (например, MyExample.php)
+                    $classPath = app_path("Filament/Pages/" . $board->name . ".php");
+                    $fileDeleteStatus = true;
+
+                    // Проверка существования файла и удаление
+                    if (file_exists($classPath)) {
+                        $fileDeleteStatus = unlink($classPath);
+                    }
+
+                    // Название последовательности для данной комбинации проекта и board
+                    $sequenceName = 'ticket_sequence_' . $board->project_id . '_' . $board->id;
+
+                    // Удаление последовательности
+                    DB::statement("DROP SEQUENCE IF EXISTS $sequenceName");
+
+                    // Удаление записи board
+                    $boardDeleteStatus = $board->delete();
+
+                    // Проверка успешности удаления
+                    if ($boardDeleteStatus && $fileDeleteStatus) {
+                        DB::commit();
+
+                        Notification::make()
+                            ->title(__('translate.success_notification'))
+                            ->body(__('translate.board_files_deleted_successfully'))
+                            ->success()
+                            ->send();
+
+                     //   $this->redirect('projects');
+                        redirect()->to(ProjectResource::getUrl('view', ['record' => self::$baseData['project']]));
+                    } else {
+                        throw new \Exception(__('translate.board_deletion_failed'));
+                    }
+                } catch (\Exception $e) {
+                    DB::rollBack();
+
+                    Notification::make()
+                        ->title(__('translate.error_notification'))
+                        ->body($e->getMessage())
+                        ->danger()
+                        ->send();
+                }
+            }),
+            CreateAction::make()
+                ->authorize(fn () => auth()->user()->can('create', Ticket::class))
+                ->model(Ticket::class)
+                ->form([
+                    TextInput::make('name')
+                        ->label(__('translate.name'))
+                        ->required(),
+                    Textarea::make('content')
+                        ->label(__('translate.content'))
+                        ->required(),
+                   FileUpload::make('media')
+                        ->label(__('translate.media'))
+                        ->multiple()
+                        ->imageEditor()
+                        ->storeFileNamesIn('attachment_file_names')
+                        ->downloadable()
+                        ->openable()
+                        ->previewable(),
+                    Select::make('owner_id')
+                        ->label(__('translate.owner'))
+                        ->relationship('owner', 'name')
+                        ->required(),
+                    Select::make('responsible_id')
+                        ->label(__('translate.responsible'))
+                        ->relationship('responsible', 'name') // Assumes a relationship with Responsible
+                        ->required(),
+                    Select::make('status_id')
+                        ->label(__('translate.status'))
+                        ->relationship('statusWithoutTrash', 'name') // Assumes a relationship with Status
+                        ->required(),
+                    Select::make('project_id')
+                        ->options(function () use ($baseData) {
+                            // Возвращаем коллекцию с 'id' и 'name' проекта
+                            return Project::query()->where('id', $baseData['project'])->pluck('name', 'id');
+                        })
+                        ->default($baseData['project']) // Устанавливаем ID проекта по умолчанию
+                        ->disabled()
+                        ->label(__('translate.project')),
+                    Hidden::make('project_id')
+                        ->default($baseData['project']),
+                    Select::make('type_id')
+                        ->label(__('translate.type'))
+                        ->relationship('type', 'name') // Assumes a relationship with Type
+                        ->required(),
+                    Select::make('priority_id')
+                        ->label(__('translate.priority'))
+                        ->relationship('priority', 'name') // Assumes a relationship with Priority
+                        ->required(),
+
+                    Select::make('subscribers')
+                        ->label(__('translate.subscribers'))
+                        ->options(function () {
+                            return User::all()->pluck('name', 'id')->toArray();
+                        }) // Assumes a relationship with Priority
+                        ->multiple(),
+                    TextInput::make('estimation')
+                        ->label(__('translate.estimation_time'))
+                        ->numeric(),
+                ])->action(function ($data) {
+                try {
+                    $ticket = Ticket::query()->create([
+                        'name' => $data['name'],
+                        'content' => $data['content'],
+                        'owner_id' => $data['owner_id'],
+                        'responsible_id' => $data['responsible_id'],
+                        'status_id' => $data['status_id'],
+                        'project_id' => $data['project_id'],
+                        'type_id' => $data['type_id'],
+                        'priority_id' => $data['priority_id'],
+                        'estimation' => $data['estimation'],
+                    ]);
+
+                    if($ticket) {
+
+                        $ticket->subscribers()->sync($data['subscribers'], [
+                           'created_at' => now(),
+                           'updated_at' => now(),
+                        ]);
+
+                         foreach ($data['media'] as $filePath) {
+                            $fullPath = public_path("storage/{$filePath}"); // Полный путь к файлу
+
+                            // Проверка, существует ли файл по указанному пути
+                            if (file_exists($fullPath)) {
+                                $ticket->addMedia($fullPath)
+                                    ->toMediaCollection(MediaCollectionEnum::TICKET->value);
+                            } else {
+                                // Обработка, если файл не найден
+                                Log::warning("File {$fullPath} does not exist");
+                            }
+                        }
+                         Notification::make()
+                                ->title(__('translate.success_notification'))
+                                ->body(__('translate.ticket_created_successfully'))
+                                ->success()
+                                ->send();
+                    }
+                    } catch (\Exception $e) {
+                        Notification::make()
+                            ->title(__('translate.error_notification'))
+                            ->body(__('translate.ticket_creation_failed'))
+                            ->danger()
+                            ->send();
+                    }
+                })
+                ->icon('heroicon-s-plus'),
+            Action::make('project')
+              ->label(__('translate.project'))
+              ->action(fn() => redirect()->to(
+                    ProjectResource::getUrl('view', ['record' => $baseData['project']]))
+              )
+        ];
+    }
+
+
+            public function form(Form $form): Form
+            {
+                return $form
+                    ->schema([
+                        TextInput::make('name')
+                            ->label(__('translate.name'))
+                            ->required()
+                            ->disabled(fn($record) => $record?->deleted_at !== null),
+                        Textarea::make('content')
+                            ->label(__('translate.content'))
+                            ->required()
+                            ->disabled(fn($record) => $record?->deleted_at !== null),
+                        SpatieMediaLibraryFileUpload::make('media')
+                           ->label(__('translate.media'))
+                           ->disabled(fn($record) => $record?->deleted_at !== null)
+                           ->collection(MediaCollectionEnum::TICKET->value) // Укажите коллекцию для медиафайлов
+                           ->multiple()
+                           ->imageEditor()
+                           ->downloadable()
+                           ->openable()
+                           ->previewable(),
+                        Select::make('owner_id')
+                            ->label(__('translate.owner'))
+                            ->relationship('owner', 'name')
+                            ->required()
+                            ->disabled(fn($record) => $record?->deleted_at !== null),
+                        Select::make('responsible_id')
+                            ->label(__('translate.responsible'))
+                            ->relationship('responsible', 'name') // Assumes a relationship with Responsible
+                            ->required()
+                            ->disabled(fn($record) => $record?->deleted_at !== null),
+                        Select::make('status_id')
+                            ->label(__('translate.status'))
+                            ->relationship('status', 'name') // Assumes a relationship with Status
+                            ->required()
+                            ->disabled(fn($record) => $record?->deleted_at !== null),
+
+                        Select::make('type_id')
+                            ->label(__('translate.type'))
+                            ->relationship('type', 'name') // Assumes a relationship with Type
+                            ->required()
+                            ->disabled(fn($record) => $record?->deleted_at !== null),
+                        Select::make('priority_id')
+                            ->label(__('translate.priority'))
+                            ->relationship('priority', 'name') // Assumes a relationship with Priority
+                            ->required()
+                            ->disabled(fn($record) => $record?->deleted_at !== null),
+
+                        Select::make('subscribers')
+                            ->relationship('subscribers', 'name')
+                             ->label(__('translate.subscribers'))
+                            ->options(function () {
+                                return User::all()->pluck('name', 'id')->toArray();
+                            }) // Assumes a relationship with Priority
+                            ->multiple()
+                            ->disabled(fn($record) => $record?->deleted_at !== null),
+                        TextInput::make('estimation')
+                            ->label(__('translate.estimation_time'))
+                            ->numeric()
+                            ->disabled(fn($record) => $record?->deleted_at !== null),
+                        // Custom Actions Section
+                        ComponentAction::make([
+                            CustomAction::make('delete')
+                                ->label(__('translate.delete'))
+                                ->requiresConfirmation()
+                                ->action(function ($record) {
+                                    $status = $record->delete();
+                                    if ($status == ResponseAlias::HTTP_OK) {
+                                        Notification::make()
+                                            ->title(__('translate.success'))
+                                            ->body(
+                                                __('translate.ticket_deleted_successfully.')
+                                            )
+                                            ->success()
+                                            ->send();
+                                    } elseif ($status == ResponseAlias::HTTP_NOT_FOUND) {
+                                        Notification::make()
+                                            ->title(__('translate.error_notification'))
+                                            ->body(
+                                                __('translate.ticket_deletion_failed')
+                                            )
+                                            ->danger()
+                                            ->send();
+                                    }
+                                    $name = Board::query()->where('project_id', self::$baseData['project'])->value('name');
+                                    $this->redirect(lcfirst($name));
+                                })
+                                ->hidden(fn($record) => $record?->deleted_at !== null),
+                            CustomAction::make('restore')
+                                ->label(__('translate.restore'))
+                                ->requiresConfirmation()
+                                ->action(function ($record) {
+                                    $status = $record->restore();
+                                    $record->refresh();
+                                    if ($status == ResponseAlias::HTTP_OK) {
+                                        Notification::make()
+                                            ->title(__('translate.success_notification'))
+                                            ->body(__('translate.ticket_restored_successfully'))
+                                            ->success()
+                                            ->send();
+                                    }
+                                })
+                                ->hidden(fn($record) => $record?->deleted_at === null),
+                            CustomAction::make('delete permanently')
+                                ->color('danger')
+                                ->label(__('translate.permanently_delete'))
+                                ->action(function ($record) {
+                                    $status = $record->forceDelete();
+
+                                    if ($status) {
+                                        Notification::make()
+                                            ->title(__('translate.success_notification'))
+                                            ->body(__('translate.ticket_deleted_successfully'))
+                                            ->success()
+                                            ->send();
+
+                                        $baseUrl = config('app.url');
+                                        $boardName = Board::query()->where('project_id', $record->project->id)->first()->name;
+                                        $boardName = lcfirst($boardName);
+                                        return Redirect::to("$baseUrl/admin/$boardName");
+                                    }
+                                })
+                                ->requiresConfirmation()
+                                ->modalHeading(__('translate.are_you_sure?'))
+                                ->modalSubheading(__('translate.action_cannot_be_undone'))
+                                ->modalButton(__('translate.yes_delete_permanently')),
+                           CustomAction::make('view')
+                              ->label(__('translate.view_more_details'))
+                              ->action(
+                                  fn($record) => redirect()->to(
+                                      TicketResource::getUrl('view', ['record' => $record->getKey()])
+                                  )
+                              )
+                              ->hidden(fn($record) => $record?->deleted_at !== null),
+                        ])
+                    ])
+                    ->statePath('editModalFormState')
+                    ->model($this->editModalRecordId ? static::$model::query()->withTrashed()->find($this->editModalRecordId) : static::$model);
+            }
+
+
+
+    protected function applyFilters(Builder $query): Builder
+    {
+        // Загружаем фильтры из сессии при первом вызове метода
+        if (empty($this->filters)) {
+            $this->filters = session()->get('filters', []);
+        }
+
+        // Сохранение состояния фильтров в сессии
+        session()->put('filters', $this->filters);
+
+        if (!empty($this->filters['owner_id'])) {
+            $query->where('owner_id', $this->filters['owner_id']);
+        }
+
+        if (!empty($this->filters['responsible_id'])) {
+            $query->where('responsible_id', $this->filters['responsible_id']);
+        }
+
+        if (!empty($this->filters['subscribers'])) {
+            $query->whereHas('subscribers',function (Builder $query) {
+                $query->whereIn('user_id', $this->filters['subscribers']);
+            });
+        }
+
+        if (!empty($this->filters['status_id'])) {
+            $query->where('status_id', $this->filters['status_id']);
+        }
+
+        if (!empty($this->filters['deleted_at'])) {
+            if ($this->filters['deleted_at'] === 'only_deleted') {
+                $query->onlyTrashed();
+            } elseif ($this->filters['deleted_at'] === 'with_deleted') {
+                $query->withTrashed();
+            } else {
+                $query->whereNull('deleted_at');
+            }
+        }
+
+        if (!empty($this->filters['created_at'])) {
+            $query->whereDate('created_at', $this->filters['created_at']);
+        }
+
+        if (!empty($this->filters['updated_at'])) {
+            $query->whereDate('updated_at', $this->filters['updated_at']);
+        }
+
+        if (!empty($this->filters['priority_id'])) {
+            $query->where('priority_id', $this->filters['priority_id']);
+        }
+
+        if (!empty($this->filters['type_id'])) {
+            $query->where('type_id', $this->filters['type_id']);
+        }
+
+        if (!empty($this->filters['estimation_min'])) {
+            $query->where('estimation', '>=', $this->filters['estimation_min']);
+        }
+
+        if (!empty($this->filters['estimation_max'])) {
+            $query->where('estimation', '<=', $this->filters['estimation_max']);
+        }
+
+        return $query;
+    }
+
+}
